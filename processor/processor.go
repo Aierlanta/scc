@@ -146,6 +146,24 @@ var Format = ""
 // FormatMulti is a rule for defining multiple output formats
 var FormatMulti = ""
 
+// BoundedMemory enables opt-in spilling of per-file results for --format-multi
+// so at most BoundedMemoryMaxInMemoryFiles FileJob records are retained in RAM.
+var BoundedMemory = false
+
+// BoundedMemoryDir is the directory used to persist spilled file records.
+// Required when BoundedMemory is enabled; created if missing.
+var BoundedMemoryDir = ""
+
+// BoundedMemoryMaxInMemoryFiles caps how many file records may be held in memory.
+// Required when BoundedMemory is enabled; must be > 0.
+var BoundedMemoryMaxInMemoryFiles = 0
+
+// BoundedMemoryStats enables a single stderr stats line for bounded-memory mode.
+var BoundedMemoryStats = false
+
+// boundedMemoryDirAbs is the absolute spill directory path used for walk exclusion.
+var boundedMemoryDirAbs = ""
+
 // SQLProject is used to store the name for the SQL insert formats but is optional
 var SQLProject = ""
 
@@ -907,6 +925,11 @@ func Process() {
 	processFlags()
 	cleanVisitedPaths()
 
+	if err := setupBoundedMemory(); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+
 	// Clean up any invalid arguments before setting everything up
 	if len(DirFilePaths) == 0 {
 		DirFilePaths = append(DirFilePaths, ".")
@@ -1076,6 +1099,9 @@ func Process() {
 
 		for fi := range potentialFilesQueue {
 			shouldExclude := false
+			if isUnderBoundedMemoryDir(fi.Location) {
+				continue
+			}
 			for _, re := range excludePathRegexes {
 				if re.MatchString(fi.Location) {
 					shouldExclude = true

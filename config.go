@@ -440,6 +440,10 @@ func registerFlags(flags *pflag.FlagSet, b *flagBindings) {
 		"e.g. *_spec.rb:\"Ruby Spec\":Ruby or re:\\.test\\.js$:\"JavaScript Tests\":JavaScript]")
 	// Write flag: bound via b so config can never reach the real var.
 	flags.StringVar(b.formatMulti, "format-multi", "", "have multiple format output overriding --format [e.g. tabular:stdout,csv:file.csv,json:file.json]")
+	flags.BoolVar(boolVar(&processor.BoundedMemory), "bounded-memory", false, "opt-in bounded-memory mode for --format-multi (spill per-file results to disk)")
+	flags.StringVar(strVar(&processor.BoundedMemoryDir), "bounded-memory-dir", "", "directory for spilled per-file results (required with --bounded-memory)")
+	flags.IntVar(intVar(&processor.BoundedMemoryMaxInMemoryFiles), "bounded-memory-max-in-memory-files", 0, "max file records retained in memory at once (required with --bounded-memory, must be > 0)")
+	flags.BoolVar(boolVar(&processor.BoundedMemoryStats), "bounded-memory-stats", false, "emit bounded-memory spill stats on stderr")
 	flags.StringVar(strVar(&processor.SQLProject), "sql-project", "", "use supplied name as the project identifier for the current run. Only valid with the --format sql or sql-insert option")
 	flags.StringVar(strVar(&processor.RemapUnknown), "remap-unknown", "", "inspect files of unknown type and remap by checking for a string and remapping the language [e.g. \"-*- C++ -*-\":\"C Header\"]")
 	flags.StringVar(strVar(&processor.RemapAll), "remap-all", "", "inspect every file and remap by checking for a string and remapping the language [e.g. \"-*- C++ -*-\":\"C Header\"]")

@@ -7,6 +7,8 @@ import (
 	"cmp"
 	"encoding/csv"
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -193,48 +195,61 @@ func toCSVFiles(input chan *FileJob) string {
 // with the express idea of lowering memory usage, see https://github.com/boyter/scc/issues/210 for
 // the background on why this might be needed
 func toCSVStream(input chan *FileJob) string {
+	return toCSVStreamWriter(input, os.Stdout, false)
+}
+
+func csvStreamHeader(cognitive bool) string {
+	if cognitive {
+		return "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc,Cognitive"
+	}
+	return "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc"
+}
+
+func csvStreamRow(result *FileJob, quoteRegex *regexp.Regexp) []string {
+	location := "\"" + quoteRegex.ReplaceAllString(result.Location, "\"\"") + "\""
+	filename := "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
+	row := []string{
+		result.Language,
+		location,
+		filename,
+		strconv.FormatInt(result.Lines, 10),
+		strconv.FormatInt(result.Code, 10),
+		strconv.FormatInt(result.Comment, 10),
+		strconv.FormatInt(result.Blank, 10),
+		strconv.FormatInt(result.Complexity, 10),
+		strconv.FormatInt(result.Bytes, 10),
+		strconv.Itoa(result.Uloc),
+	}
 	if Cognitive {
-		fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc,Cognitive")
-	} else {
-		fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc")
+		row = append(row, strconv.FormatInt(result.Cognitive, 10))
 	}
+	return row
+}
 
-	var quoteRegex = regexp.MustCompile("\"")
+func formatCSVStreamRow(row []string) string {
+	return strings.Join(row, ",")
+}
 
-	for result := range input {
-		// Escape quotes in location and filename then surround with quotes.
-		var location = "\"" + quoteRegex.ReplaceAllString(result.Location, "\"\"") + "\""
-		var filename = "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
+// toCSVStreamWriter writes csv-stream output to w. When sorted is true, rows are
+// buffered and ordered with the same comparator as --by-file CSV output.
+func toCSVStreamWriter(input chan *FileJob, w io.Writer, sorted bool) string {
+	quoteRegex := regexp.MustCompile("\"")
+	_, _ = fmt.Fprintln(w, csvStreamHeader(Cognitive))
 
-		if Cognitive {
-			fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d\n",
-				result.Language,
-				location,
-				filename,
-				result.Lines,
-				result.Code,
-				result.Comment,
-				result.Blank,
-				result.Complexity,
-				result.Bytes,
-				result.Uloc,
-				result.Cognitive,
-			)
-		} else {
-			fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
-				result.Language,
-				location,
-				filename,
-				result.Lines,
-				result.Code,
-				result.Comment,
-				result.Blank,
-				result.Complexity,
-				result.Bytes,
-				result.Uloc,
-			)
+	if !sorted {
+		for result := range input {
+			_, _ = fmt.Fprintln(w, formatCSVStreamRow(csvStreamRow(result, quoteRegex)))
 		}
+		return ""
 	}
 
+	records := [][]string{}
+	for result := range input {
+		records = append(records, csvStreamRow(result, quoteRegex))
+	}
+	slices.SortFunc(records, getCSVFilesSortFunc(SortBy))
+	for _, row := range records {
+		_, _ = fmt.Fprintln(w, formatCSVStreamRow(row))
+	}
 	return ""
 }
