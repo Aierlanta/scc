@@ -138,71 +138,161 @@ func fileSummarize(input chan *FileJob) string {
 // both to files and to stdout. Not the most efficient way to do it in terms of memory
 // but seeing as the files are just summaries by this point it shouldn't be too bad
 func fileSummarizeMulti(input chan *FileJob) string {
+	if BoundedMemory {
+		return fileSummarizeMultiBounded(input)
+	}
+
 	// collect all the results
 	var results []*FileJob
 	for res := range input {
 		results = append(results, res)
 	}
 
+	return formatMultiFromJobs(results)
+}
+
+func fileSummarizeMultiBounded(input chan *FileJob) string {
+	collector, err := newBoundedFileCollector(BoundedMemoryDir, BoundedMemoryMaxInMemoryFiles)
+	if err != nil {
+		fmt.Printf("bounded-memory: unable to initialise spill directory: %s\n", err)
+		return ""
+	}
+	if err := collector.Collect(input); err != nil {
+		fmt.Printf("bounded-memory: spill failed: %s\n", err)
+		return ""
+	}
+
 	var str strings.Builder
 
-	// for each output pump the results into
 	for s := range strings.SplitSeq(FormatMulti, ",") {
 		t := strings.Split(s, ":")
-		if len(t) == 2 {
-			i := make(chan *FileJob, len(results))
+		if len(t) != 2 {
+			continue
+		}
 
-			for _, r := range results {
+		formatName := strings.ToLower(t[0])
+		dest := t[1]
+
+		if formatName == "csv-stream" {
+			writeBoundedCSVStream(collector, dest)
+			continue
+		}
+
+		i := collector.FeedChan()
+		val := renderMultiFormat(formatName, i)
+		if dest == "stdout" {
+			str.WriteString(val)
+			str.WriteString("\n")
+		} else {
+			err := os.WriteFile(dest, []byte(val), 0600)
+			if err != nil {
+				fmt.Printf("%s unable to be written to for format %s: %s", dest, t[0], err)
+			}
+		}
+	}
+
+	if BoundedMemoryStats {
+		collector.writeStats(os.Stderr)
+	}
+
+	return str.String()
+}
+
+func writeBoundedCSVStream(collector *boundedFileCollector, dest string) {
+	ch := collector.FeedChanSorted()
+	if dest == "stdout" {
+		writeCSVStream(ch, os.Stdout)
+		return
+	}
+
+	f, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		fmt.Printf("%s unable to be written to for format csv-stream: %s", dest, err)
+		// Drain channel so the feeder goroutine can exit.
+		for range ch {
+		}
+		return
+	}
+	defer f.Close()
+	writeCSVStream(ch, f)
+}
+
+func formatMultiFromJobs(results []*FileJob) string {
+	var str strings.Builder
+
+	for s := range strings.SplitSeq(FormatMulti, ",") {
+		t := strings.Split(s, ":")
+		if len(t) != 2 {
+			continue
+		}
+
+		formatName := strings.ToLower(t[0])
+
+		if formatName == "csv-stream" {
+			jobs := append([]*FileJob(nil), results...)
+			sortFileJobs(jobs)
+			i := make(chan *FileJob, len(jobs))
+			for _, r := range jobs {
 				i <- r
 			}
 			close(i)
+			// Unbounded path keeps historical behaviour: always print to stdout,
+			// ignoring any file destination. Bounded mode honors destinations.
+			_ = toCSVStream(i)
+			continue
+		}
 
-			var val string
+		i := make(chan *FileJob, len(results))
+		for _, r := range results {
+			i <- r
+		}
+		close(i)
 
-			switch strings.ToLower(t[0]) {
-			case "tabular":
-				val = fileSummarizeShort(i)
-			case "wide":
-				val = fileSummarizeLong(i)
-			case "json":
-				val = toJSON(i)
-			case "json2":
-				val = toJSON2(i)
-			case "cloc-yaml":
-				val = toClocYAML(i)
-			case "cloc-yml":
-				val = toClocYAML(i)
-			case "csv":
-				val = toCSV(i)
-			case "csv-stream":
-				// special case where we want to ignore writing to stdout to disk as it's already done
-				_ = toCSVStream(i)
-				continue
-			case "html":
-				val = toHtml(i)
-			case "html-table":
-				val = toHtmlTable(i)
-			case "sql":
-				val = toSql(i)
-			case "sql-insert":
-				val = toSqlInsert(i)
-			case "openmetrics":
-				val = toOpenMetrics(i)
-			}
-
-			if t[1] == "stdout" {
-				str.WriteString(val)
-				str.WriteString("\n")
-			} else {
-				err := os.WriteFile(t[1], []byte(val), 0600)
-				if err != nil {
-					fmt.Printf("%s unable to be written to for format %s: %s", t[1], t[0], err)
-				}
+		val := renderMultiFormat(formatName, i)
+		if t[1] == "stdout" {
+			str.WriteString(val)
+			str.WriteString("\n")
+		} else {
+			err := os.WriteFile(t[1], []byte(val), 0600)
+			if err != nil {
+				fmt.Printf("%s unable to be written to for format %s: %s", t[1], t[0], err)
 			}
 		}
 	}
 
 	return str.String()
+}
+
+func renderMultiFormat(formatName string, i chan *FileJob) string {
+	switch formatName {
+	case "tabular":
+		return fileSummarizeShort(i)
+	case "wide":
+		return fileSummarizeLong(i)
+	case "json":
+		return toJSON(i)
+	case "json2":
+		return toJSON2(i)
+	case "cloc-yaml", "cloc-yml":
+		return toClocYAML(i)
+	case "csv":
+		return toCSV(i)
+	case "html":
+		return toHtml(i)
+	case "html-table":
+		return toHtmlTable(i)
+	case "sql":
+		return toSql(i)
+	case "sql-insert":
+		return toSqlInsert(i)
+	case "openmetrics":
+		return toOpenMetrics(i)
+	default:
+		// Drain unexpected format channels so producers cannot block.
+		for range i {
+		}
+		return ""
+	}
 }
 
 func aggregateLanguageSummary(input chan *FileJob) []LanguageSummary {

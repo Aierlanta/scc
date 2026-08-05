@@ -146,6 +146,21 @@ var Format = ""
 // FormatMulti is a rule for defining multiple output formats
 var FormatMulti = ""
 
+// BoundedMemory enables opt-in spilling of per-file results to disk during
+// --format-multi so only a bounded number of FileJob records are retained in
+// memory at once. Requires BoundedMemoryDir and BoundedMemoryMaxInMemoryFiles.
+var BoundedMemory = false
+
+// BoundedMemoryDir is the directory used to persist spilled per-file results.
+var BoundedMemoryDir = ""
+
+// BoundedMemoryMaxInMemoryFiles is the maximum number of file records retained
+// in memory at once when BoundedMemory is enabled. Must be > 0 when enabled.
+var BoundedMemoryMaxInMemoryFiles = 0
+
+// BoundedMemoryStats enables a single stderr summary line for spill activity.
+var BoundedMemoryStats = false
+
 // SQLProject is used to store the name for the SQL insert formats but is optional
 var SQLProject = ""
 
@@ -910,6 +925,11 @@ func Process() {
 	// Clean up any invalid arguments before setting everything up
 	if len(DirFilePaths) == 0 {
 		DirFilePaths = append(DirFilePaths, ".")
+	}
+
+	if err := prepareBoundedMemory(); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
 	}
 
 	// --report mode short-circuits the normal format dispatch and writes a
