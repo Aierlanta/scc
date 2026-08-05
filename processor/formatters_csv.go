@@ -193,48 +193,117 @@ func toCSVFiles(input chan *FileJob) string {
 // with the express idea of lowering memory usage, see https://github.com/boyter/scc/issues/210 for
 // the background on why this might be needed
 func toCSVStream(input chan *FileJob) string {
-	if Cognitive {
-		fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc,Cognitive")
-	} else {
-		fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc")
-	}
+	fmt.Print(formatCSVStream(input, false))
+	return ""
+}
 
+func formatCSVStream(input chan *FileJob, sorted bool) string {
 	var quoteRegex = regexp.MustCompile("\"")
 
-	for result := range input {
-		// Escape quotes in location and filename then surround with quotes.
-		var location = "\"" + quoteRegex.ReplaceAllString(result.Location, "\"\"") + "\""
-		var filename = "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
+	header := "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc\n"
+	if Cognitive {
+		header = "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc,Cognitive\n"
+	}
 
+	if !sorted || SortBy == "" {
+		var str strings.Builder
+		str.WriteString(header)
+		for result := range input {
+			str.WriteString(formatCSVStreamRow(result, quoteRegex))
+		}
+		return str.String()
+	}
+
+	records := make([][]string, 0)
+	for result := range input {
+		row := []string{
+			result.Language,
+			result.Location,
+			result.Filename,
+			strconv.FormatInt(result.Lines, 10),
+			strconv.FormatInt(result.Code, 10),
+			strconv.FormatInt(result.Comment, 10),
+			strconv.FormatInt(result.Blank, 10),
+			strconv.FormatInt(result.Complexity, 10),
+			strconv.FormatInt(result.Bytes, 10),
+			strconv.Itoa(result.Uloc),
+		}
 		if Cognitive {
-			fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d\n",
-				result.Language,
+			row = append(row, strconv.FormatInt(result.Cognitive, 10))
+		}
+		records = append(records, row)
+	}
+
+	sortFunc := getCSVFilesSortFunc(SortBy)
+	slices.SortFunc(records, func(a, b []string) int {
+		return sortFunc(a, b)
+	})
+
+	var str strings.Builder
+	str.WriteString(header)
+	for _, record := range records {
+		location := "\"" + quoteRegex.ReplaceAllString(record[1], "\"\"") + "\""
+		filename := "\"" + quoteRegex.ReplaceAllString(record[2], "\"\"") + "\""
+		if Cognitive {
+			_, _ = fmt.Fprintf(&str, "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+				record[0],
 				location,
 				filename,
-				result.Lines,
-				result.Code,
-				result.Comment,
-				result.Blank,
-				result.Complexity,
-				result.Bytes,
-				result.Uloc,
-				result.Cognitive,
+				record[3],
+				record[4],
+				record[5],
+				record[6],
+				record[7],
+				record[8],
+				record[9],
+				record[10],
 			)
 		} else {
-			fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
-				result.Language,
+			_, _ = fmt.Fprintf(&str, "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+				record[0],
 				location,
 				filename,
-				result.Lines,
-				result.Code,
-				result.Comment,
-				result.Blank,
-				result.Complexity,
-				result.Bytes,
-				result.Uloc,
+				record[3],
+				record[4],
+				record[5],
+				record[6],
+				record[7],
+				record[8],
+				record[9],
 			)
 		}
 	}
+	return str.String()
+}
 
-	return ""
+func formatCSVStreamRow(result *FileJob, quoteRegex *regexp.Regexp) string {
+	location := "\"" + quoteRegex.ReplaceAllString(result.Location, "\"\"") + "\""
+	filename := "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
+	if Cognitive {
+		return fmt.Sprintf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d\n",
+			result.Language,
+			location,
+			filename,
+			result.Lines,
+			result.Code,
+			result.Comment,
+			result.Blank,
+			result.Complexity,
+			result.Bytes,
+			result.Uloc,
+			result.Cognitive,
+		)
+	}
+	return fmt.Sprintf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
+		result.Language,
+		location,
+		filename,
+		result.Lines,
+		result.Code,
+		result.Comment,
+		result.Blank,
+		result.Complexity,
+		result.Bytes,
+		result.Uloc,
+	)
 }

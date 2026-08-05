@@ -138,6 +138,10 @@ func fileSummarize(input chan *FileJob) string {
 // both to files and to stdout. Not the most efficient way to do it in terms of memory
 // but seeing as the files are just summaries by this point it shouldn't be too bad
 func fileSummarizeMulti(input chan *FileJob) string {
+	if BoundedMemory {
+		return fileSummarizeMultiBounded(input)
+	}
+
 	// collect all the results
 	var results []*FileJob
 	for res := range input {
@@ -157,37 +161,9 @@ func fileSummarizeMulti(input chan *FileJob) string {
 			}
 			close(i)
 
-			var val string
-
-			switch strings.ToLower(t[0]) {
-			case "tabular":
-				val = fileSummarizeShort(i)
-			case "wide":
-				val = fileSummarizeLong(i)
-			case "json":
-				val = toJSON(i)
-			case "json2":
-				val = toJSON2(i)
-			case "cloc-yaml":
-				val = toClocYAML(i)
-			case "cloc-yml":
-				val = toClocYAML(i)
-			case "csv":
-				val = toCSV(i)
-			case "csv-stream":
-				// special case where we want to ignore writing to stdout to disk as it's already done
-				_ = toCSVStream(i)
+			val, skipWrite := renderMultiFormat(t[0], i)
+			if skipWrite {
 				continue
-			case "html":
-				val = toHtml(i)
-			case "html-table":
-				val = toHtmlTable(i)
-			case "sql":
-				val = toSql(i)
-			case "sql-insert":
-				val = toSqlInsert(i)
-			case "openmetrics":
-				val = toOpenMetrics(i)
 			}
 
 			if t[1] == "stdout" {
@@ -203,6 +179,97 @@ func fileSummarizeMulti(input chan *FileJob) string {
 	}
 
 	return str.String()
+}
+
+func fileSummarizeMultiBounded(input chan *FileJob) string {
+	store := newBoundedMemoryStore(BoundedMemoryDir, BoundedMemoryMaxInMemoryFiles)
+	if err := store.Collect(input); err != nil {
+		printError(fmt.Sprintf("bounded-memory: %s", err))
+		store.emitStats()
+		return ""
+	}
+
+	var str strings.Builder
+
+	for s := range strings.SplitSeq(FormatMulti, ",") {
+		t := strings.Split(s, ":")
+		if len(t) != 2 {
+			continue
+		}
+
+		i := store.OpenChannel()
+
+		// csv-stream: honor destinations; stdout uses immediate print like the unbounded path
+		// so concatenation order against other stdout formats stays the same.
+		if strings.EqualFold(t[0], "csv-stream") {
+			content := formatCSVStream(i, SortBy != "")
+			if t[1] == "stdout" {
+				fmt.Print(content)
+			} else {
+				err := os.WriteFile(t[1], []byte(content), 0600)
+				if err != nil {
+					fmt.Printf("%s unable to be written to for format %s: %s", t[1], t[0], err)
+				}
+			}
+			continue
+		}
+
+		val, skipWrite := renderMultiFormat(t[0], i)
+		if skipWrite {
+			continue
+		}
+
+		if t[1] == "stdout" {
+			str.WriteString(val)
+			str.WriteString("\n")
+		} else {
+			err := os.WriteFile(t[1], []byte(val), 0600)
+			if err != nil {
+				fmt.Printf("%s unable to be written to for format %s: %s", t[1], t[0], err)
+			}
+		}
+	}
+
+	store.emitStats()
+	return str.String()
+}
+
+// renderMultiFormat formats one --format-multi target.
+// skipWrite is true when the format already wrote its output (legacy csv-stream stdout path).
+func renderMultiFormat(formatName string, i chan *FileJob) (val string, skipWrite bool) {
+	switch strings.ToLower(formatName) {
+	case "tabular":
+		return fileSummarizeShort(i), false
+	case "wide":
+		return fileSummarizeLong(i), false
+	case "json":
+		return toJSON(i), false
+	case "json2":
+		return toJSON2(i), false
+	case "cloc-yaml", "cloc-yml":
+		return toClocYAML(i), false
+	case "csv":
+		return toCSV(i), false
+	case "csv-stream":
+		// Legacy unbounded behaviour: always print to stdout and ignore destinations.
+		_ = toCSVStream(i)
+		return "", true
+	case "html":
+		return toHtml(i), false
+	case "html-table":
+		return toHtmlTable(i), false
+	case "sql":
+		return toSql(i), false
+	case "sql-insert":
+		return toSqlInsert(i), false
+	case "openmetrics":
+		return toOpenMetrics(i), false
+	default:
+		// Drain unused channel to avoid leaking the producer goroutine.
+		for range i {
+		}
+		return "", false
+	}
 }
 
 func aggregateLanguageSummary(input chan *FileJob) []LanguageSummary {
