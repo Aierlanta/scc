@@ -903,6 +903,11 @@ func Process() {
 		return
 	}
 
+	if err := validateBoundedMemoryFlags(); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+
 	ProcessConstants()
 	processFlags()
 	cleanVisitedPaths()
@@ -910,6 +915,11 @@ func Process() {
 	// Clean up any invalid arguments before setting everything up
 	if len(DirFilePaths) == 0 {
 		DirFilePaths = append(DirFilePaths, ".")
+	}
+
+	if err := prepareBoundedMemoryDir(); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
 	}
 
 	// --report mode short-circuits the normal format dispatch and writes a
