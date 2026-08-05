@@ -499,30 +499,101 @@ func toOpenMetricsFiles(input chan *FileJob) string {
 // with the express idea of lowering memory usage, see https://github.com/boyter/scc/issues/210 for
 // the background on why this might be needed
 func toCSVStream(input chan *FileJob) string {
-	fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc")
+	fmt.Print(formatCSVStream(input, false))
+	return ""
+}
 
+// csvStreamShouldSort reports whether --format-multi csv-stream rows should be
+// reordered. The CLI default --sort files is a language-summary ordering and
+// must not reshuffle per-file csv-stream rows, or bounded-memory output would
+// diverge from unbounded collection order. Explicit per-file sort keys do.
+func csvStreamShouldSort() bool {
+	switch strings.ToLower(SortBy) {
+	case "", "file", "files", "count", "counts":
+		return false
+	default:
+		return true
+	}
+}
+
+func formatCSVStream(input chan *FileJob, sorted bool) string {
 	var quoteRegex = regexp.MustCompile("\"")
 
-	for result := range input {
-		// Escape quotes in location and filename then surround with quotes.
-		var location = "\"" + quoteRegex.ReplaceAllString(result.Location, "\"\"") + "\""
-		var filename = "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
-
-		fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
-			result.Language,
-			location,
-			filename,
-			result.Lines,
-			result.Code,
-			result.Comment,
-			result.Blank,
-			result.Complexity,
-			result.Bytes,
-			result.Uloc,
-		)
+	header := "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc\n"
+	if !sorted || SortBy == "" {
+		var str strings.Builder
+		str.WriteString(header)
+		for result := range input {
+			str.WriteString(formatCSVStreamRow(result, quoteRegex))
+		}
+		return str.String()
 	}
 
-	return ""
+	records := make([][]string, 0)
+	for result := range input {
+		records = append(records, []string{
+			result.Language,
+			result.Location,
+			result.Filename,
+			strconv.FormatInt(result.Lines, 10),
+			strconv.FormatInt(result.Code, 10),
+			strconv.FormatInt(result.Comment, 10),
+			strconv.FormatInt(result.Blank, 10),
+			strconv.FormatInt(result.Complexity, 10),
+			strconv.FormatInt(result.Bytes, 10),
+			strconv.Itoa(result.Uloc),
+		})
+	}
+
+	sortFunc := getCSVFilesSortFunc(SortBy)
+	slices.SortFunc(records, func(a, b []string) int {
+		if c := sortFunc(a, b); c != 0 {
+			return c
+		}
+		// Deterministic tie-breakers so sorted csv-stream output does not
+		// depend on collection order (important for bounded vs unbounded parity).
+		if c := strings.Compare(a[1], b[1]); c != 0 {
+			return c
+		}
+		return strings.Compare(a[2], b[2])
+	})
+
+	var str strings.Builder
+	str.WriteString(header)
+	for _, record := range records {
+		location := "\"" + quoteRegex.ReplaceAllString(record[1], "\"\"") + "\""
+		filename := "\"" + quoteRegex.ReplaceAllString(record[2], "\"\"") + "\""
+		_, _ = fmt.Fprintf(&str, "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+			record[0],
+			location,
+			filename,
+			record[3],
+			record[4],
+			record[5],
+			record[6],
+			record[7],
+			record[8],
+			record[9],
+		)
+	}
+	return str.String()
+}
+
+func formatCSVStreamRow(result *FileJob, quoteRegex *regexp.Regexp) string {
+	location := "\"" + quoteRegex.ReplaceAllString(result.Location, "\"\"") + "\""
+	filename := "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
+	return fmt.Sprintf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
+		result.Language,
+		location,
+		filename,
+		result.Lines,
+		result.Code,
+		result.Comment,
+		result.Blank,
+		result.Complexity,
+		result.Bytes,
+		result.Uloc,
+	)
 }
 
 func toHtml(input chan *FileJob) string {
@@ -828,6 +899,10 @@ func fileSummarize(input chan *FileJob) string {
 // both to files and to stdout. Not the most efficient way to do it in terms of memory
 // but seeing as the files are just summaries by this point it shouldn't be too bad
 func fileSummarizeMulti(input chan *FileJob) string {
+	if BoundedMemory {
+		return fileSummarizeMultiBounded(input)
+	}
+
 	// collect all the results
 	var results []*FileJob
 	for res := range input {
@@ -847,37 +922,9 @@ func fileSummarizeMulti(input chan *FileJob) string {
 			}
 			close(i)
 
-			var val string
-
-			switch strings.ToLower(t[0]) {
-			case "tabular":
-				val = fileSummarizeShort(i)
-			case "wide":
-				val = fileSummarizeLong(i)
-			case "json":
-				val = toJSON(i)
-			case "json2":
-				val = toJSON2(i)
-			case "cloc-yaml":
-				val = toClocYAML(i)
-			case "cloc-yml":
-				val = toClocYAML(i)
-			case "csv":
-				val = toCSV(i)
-			case "csv-stream":
-				// special case where we want to ignore writing to stdout to disk as it's already done
-				_ = toCSVStream(i)
+			val, skipWrite := renderMultiFormat(t[0], i)
+			if skipWrite {
 				continue
-			case "html":
-				val = toHtml(i)
-			case "html-table":
-				val = toHtmlTable(i)
-			case "sql":
-				val = toSql(i)
-			case "sql-insert":
-				val = toSqlInsert(i)
-			case "openmetrics":
-				val = toOpenMetrics(i)
 			}
 
 			if t[1] == "stdout" {
@@ -893,6 +940,98 @@ func fileSummarizeMulti(input chan *FileJob) string {
 	}
 
 	return str.String()
+}
+
+func fileSummarizeMultiBounded(input chan *FileJob) string {
+	store := newBoundedMemoryStore(BoundedMemoryDir, BoundedMemoryMaxInMemoryFiles)
+	if err := store.Collect(input); err != nil {
+		printError(fmt.Sprintf("bounded-memory: %s", err))
+		store.emitStats()
+		return ""
+	}
+
+	var str strings.Builder
+
+	for s := range strings.SplitSeq(FormatMulti, ",") {
+		t := strings.Split(s, ":")
+		if len(t) != 2 {
+			continue
+		}
+
+		i := store.OpenChannel()
+
+		// csv-stream: honor destinations; stdout uses immediate print like the unbounded path
+		// so concatenation order against other stdout formats stays the same.
+		if strings.EqualFold(t[0], "csv-stream") {
+			content := formatCSVStream(i, csvStreamShouldSort())
+			if t[1] == "stdout" {
+				fmt.Print(content)
+			} else {
+				err := os.WriteFile(t[1], []byte(content), 0600)
+				if err != nil {
+					fmt.Printf("%s unable to be written to for format %s: %s", t[1], t[0], err)
+				}
+			}
+			continue
+		}
+
+		val, skipWrite := renderMultiFormat(t[0], i)
+		if skipWrite {
+			continue
+		}
+
+		if t[1] == "stdout" {
+			str.WriteString(val)
+			str.WriteString("\n")
+		} else {
+			err := os.WriteFile(t[1], []byte(val), 0600)
+			if err != nil {
+				fmt.Printf("%s unable to be written to for format %s: %s", t[1], t[0], err)
+			}
+		}
+	}
+
+	store.emitStats()
+	return str.String()
+}
+
+// renderMultiFormat formats one --format-multi target.
+// skipWrite is true when the format already wrote its output (legacy csv-stream stdout path).
+func renderMultiFormat(formatName string, i chan *FileJob) (val string, skipWrite bool) {
+	switch strings.ToLower(formatName) {
+	case "tabular":
+		return fileSummarizeShort(i), false
+	case "wide":
+		return fileSummarizeLong(i), false
+	case "json":
+		return toJSON(i), false
+	case "json2":
+		return toJSON2(i), false
+	case "cloc-yaml", "cloc-yml":
+		return toClocYAML(i), false
+	case "csv":
+		return toCSV(i), false
+	case "csv-stream":
+		// Legacy unbounded behaviour: always print to stdout and ignore destinations.
+		// Sorting uses the same rules as bounded-memory so outputs stay identical.
+		fmt.Print(formatCSVStream(i, csvStreamShouldSort()))
+		return "", true
+	case "html":
+		return toHtml(i), false
+	case "html-table":
+		return toHtmlTable(i), false
+	case "sql":
+		return toSql(i), false
+	case "sql-insert":
+		return toSqlInsert(i), false
+	case "openmetrics":
+		return toOpenMetrics(i), false
+	default:
+		// Drain unused channel to avoid leaking the producer goroutine.
+		for range i {
+		}
+		return "", false
+	}
 }
 
 func fileSummarizeLong(input chan *FileJob) string {
