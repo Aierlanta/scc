@@ -146,6 +146,18 @@ var Format = ""
 // FormatMulti is a rule for defining multiple output formats
 var FormatMulti = ""
 
+// BoundedMemory enables opt-in spilling of per-file results during --format-multi
+var BoundedMemory = false
+
+// BoundedMemoryDir is the directory used to spill intermediate per-file results
+var BoundedMemoryDir = ""
+
+// BoundedMemoryMaxInMemoryFiles is the maximum number of file records kept in memory
+var BoundedMemoryMaxInMemoryFiles = 0
+
+// BoundedMemoryStats enables a single stderr stats line for bounded-memory mode
+var BoundedMemoryStats = false
+
 // SQLProject is used to store the name for the SQL insert formats but is optional
 var SQLProject = ""
 
@@ -906,6 +918,11 @@ func Process() {
 	ProcessConstants()
 	processFlags()
 	cleanVisitedPaths()
+
+	if err := setupBoundedMemory(); err != nil {
+		fmt.Println(err.Error())
+		os.Exit(1)
+	}
 
 	// Clean up any invalid arguments before setting everything up
 	if len(DirFilePaths) == 0 {

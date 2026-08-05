@@ -211,6 +211,7 @@ func TestRegisterFlagsExhaustive(t *testing.T) {
 		"no-min", "no-gen", "min-gen-line-length", "not-match", "output", "sort",
 		"trace", "verbose", "wide", "no-large", "include-symlinks", "large-line-count",
 		"large-byte-count", "count-as", "count-as-pattern", "format-multi",
+		"bounded-memory", "bounded-memory-dir", "bounded-memory-max-in-memory-files", "bounded-memory-stats",
 		"sql-project", "remap-unknown", "remap-all", "currency-symbol", "locomo",
 		"cost-comparison", "locomo-preset", "locomo-review", "locomo-config",
 		"locomo-input-price", "locomo-output-price", "locomo-tps", "locomo-cycles",
