@@ -138,6 +138,10 @@ func fileSummarize(input chan *FileJob) string {
 // both to files and to stdout. Not the most efficient way to do it in terms of memory
 // but seeing as the files are just summaries by this point it shouldn't be too bad
 func fileSummarizeMulti(input chan *FileJob) string {
+	if BoundedMemory {
+		return fileSummarizeMultiBounded(input)
+	}
+
 	// collect all the results
 	var results []*FileJob
 	for res := range input {
@@ -148,7 +152,7 @@ func fileSummarizeMulti(input chan *FileJob) string {
 
 	// for each output pump the results into
 	for s := range strings.SplitSeq(FormatMulti, ",") {
-		t := strings.Split(s, ":")
+		t := strings.SplitN(s, ":", 2)
 		if len(t) == 2 {
 			i := make(chan *FileJob, len(results))
 
@@ -175,8 +179,17 @@ func fileSummarizeMulti(input chan *FileJob) string {
 			case "csv":
 				val = toCSV(i)
 			case "csv-stream":
-				// special case where we want to ignore writing to stdout to disk as it's already done
-				_ = toCSVStream(i)
+				// When sorting is requested, emit rows in that sorted order.
+				sorted := append([]*FileJob(nil), results...)
+				sortFileJobsForCSVStream(sorted)
+				si := make(chan *FileJob, len(sorted))
+				for _, r := range sorted {
+					si <- r
+				}
+				close(si)
+				// Unbounded mode historically ignored file destinations and always
+				// wrote csv-stream to stdout.
+				_ = toCSVStream(si)
 				continue
 			case "html":
 				val = toHtml(i)
@@ -202,6 +215,109 @@ func fileSummarizeMulti(input chan *FileJob) string {
 		}
 	}
 
+	return str.String()
+}
+
+func fileSummarizeMultiBounded(input chan *FileJob) string {
+	store := newBoundedFileStore(BoundedMemoryDir, BoundedMemoryMaxInMemoryFiles)
+	for res := range input {
+		if err := store.Add(res); err != nil {
+			fmt.Printf("bounded-memory spill failed: %s\n", err)
+			os.Exit(1)
+		}
+	}
+	if err := store.prepareForReplay(); err != nil {
+		fmt.Printf("bounded-memory spill failed: %s\n", err)
+		os.Exit(1)
+	}
+
+	var str strings.Builder
+
+	for s := range strings.SplitSeq(FormatMulti, ",") {
+		t := strings.SplitN(s, ":", 2)
+		if len(t) != 2 {
+			continue
+		}
+
+		format := strings.ToLower(t[0])
+		dest := t[1]
+
+		var (
+			ch    chan *FileJob
+			errCh <-chan error
+		)
+		if format == "csv-stream" && SortBy != "" {
+			ch, errCh = store.sortedChannel()
+		} else {
+			ch, errCh = store.channel()
+		}
+
+		var val string
+		switch format {
+		case "tabular":
+			val = fileSummarizeShort(ch)
+		case "wide":
+			val = fileSummarizeLong(ch)
+		case "json":
+			val = toJSON(ch)
+		case "json2":
+			val = toJSON2(ch)
+		case "cloc-yaml", "cloc-yml":
+			val = toClocYAML(ch)
+		case "csv":
+			val = toCSV(ch)
+		case "csv-stream":
+			if dest == "stdout" {
+				writeCSVStream(os.Stdout, ch)
+			} else {
+				f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+				if err != nil {
+					fmt.Printf("%s unable to be written to for format %s: %s", dest, format, err)
+					// Drain channel so the producer goroutine can finish.
+					for range ch {
+					}
+				} else {
+					writeCSVStream(f, ch)
+					_ = f.Close()
+				}
+			}
+			if err, ok := <-errCh; ok && err != nil {
+				fmt.Printf("bounded-memory read failed: %s\n", err)
+				os.Exit(1)
+			}
+			continue
+		case "html":
+			val = toHtml(ch)
+		case "html-table":
+			val = toHtmlTable(ch)
+		case "sql":
+			val = toSql(ch)
+		case "sql-insert":
+			val = toSqlInsert(ch)
+		case "openmetrics":
+			val = toOpenMetrics(ch)
+		default:
+			for range ch {
+			}
+		}
+
+		if err, ok := <-errCh; ok && err != nil {
+			fmt.Printf("bounded-memory read failed: %s\n", err)
+			os.Exit(1)
+		}
+
+		if dest == "stdout" {
+			str.WriteString(val)
+			str.WriteString("\n")
+		} else if val != "" {
+			err := os.WriteFile(dest, []byte(val), 0600)
+			if err != nil {
+				fmt.Printf("%s unable to be written to for format %s: %s", dest, format, err)
+			}
+		}
+	}
+
+	emitBoundedMemoryStats(store.Spills(), store.Peak())
 	return str.String()
 }
 

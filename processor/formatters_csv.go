@@ -7,6 +7,8 @@ import (
 	"cmp"
 	"encoding/csv"
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -193,10 +195,17 @@ func toCSVFiles(input chan *FileJob) string {
 // with the express idea of lowering memory usage, see https://github.com/boyter/scc/issues/210 for
 // the background on why this might be needed
 func toCSVStream(input chan *FileJob) string {
+	writeCSVStream(os.Stdout, input)
+	return ""
+}
+
+// writeCSVStream writes csv-stream formatted rows to w. Used by --format csv-stream
+// (stdout) and by bounded-memory --format-multi when a file destination is set.
+func writeCSVStream(w io.Writer, input chan *FileJob) {
 	if Cognitive {
-		fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc,Cognitive")
+		fmt.Fprintln(w, "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc,Cognitive")
 	} else {
-		fmt.Println("Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc")
+		fmt.Fprintln(w, "Language,Provider,Filename,Lines,Code,Comments,Blanks,Complexity,Bytes,Uloc")
 	}
 
 	var quoteRegex = regexp.MustCompile("\"")
@@ -207,7 +216,7 @@ func toCSVStream(input chan *FileJob) string {
 		var filename = "\"" + quoteRegex.ReplaceAllString(result.Filename, "\"\"") + "\""
 
 		if Cognitive {
-			fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d\n",
+			fmt.Fprintf(w, "%s,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d\n",
 				result.Language,
 				location,
 				filename,
@@ -221,7 +230,7 @@ func toCSVStream(input chan *FileJob) string {
 				result.Cognitive,
 			)
 		} else {
-			fmt.Printf("%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
+			fmt.Fprintf(w, "%s,%s,%s,%d,%d,%d,%d,%d,%d,%d\n",
 				result.Language,
 				location,
 				filename,
@@ -235,6 +244,4 @@ func toCSVStream(input chan *FileJob) string {
 			)
 		}
 	}
-
-	return ""
 }

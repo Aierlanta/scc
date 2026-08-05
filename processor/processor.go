@@ -146,6 +146,21 @@ var Format = ""
 // FormatMulti is a rule for defining multiple output formats
 var FormatMulti = ""
 
+// BoundedMemory enables opt-in bounded-memory mode for --format-multi, spilling
+// per-file results to disk so only a capped number of FileJob records are kept
+// in memory at once.
+var BoundedMemory = false
+
+// BoundedMemoryDir is the directory used for spill files when BoundedMemory is on.
+var BoundedMemoryDir = ""
+
+// BoundedMemoryMaxInMemoryFiles is the maximum number of file records retained
+// in memory at once when BoundedMemory is on. Must be > 0 when enabled.
+var BoundedMemoryMaxInMemoryFiles = 0
+
+// BoundedMemoryStats enables a single stderr stats line for bounded-memory mode.
+var BoundedMemoryStats = false
+
 // SQLProject is used to store the name for the SQL insert formats but is optional
 var SQLProject = ""
 
@@ -868,6 +883,32 @@ func processFlags() {
 	printDebugF("IncludeSymLinks: %t", IncludeSymLinks)
 	printDebugF("Uloc: %t", UlocMode)
 	printDebugF("Dryness: %t", Dryness)
+
+	if BoundedMemory {
+		if FormatMulti == "" {
+			fmt.Println("error: --bounded-memory requires --format-multi")
+			os.Exit(1)
+		}
+		if BoundedMemoryDir == "" {
+			fmt.Println("error: --bounded-memory-dir is required when --bounded-memory is enabled")
+			os.Exit(1)
+		}
+		if BoundedMemoryMaxInMemoryFiles <= 0 {
+			fmt.Println("error: --bounded-memory-max-in-memory-files must be > 0 when --bounded-memory is enabled")
+			os.Exit(1)
+		}
+		if err := os.MkdirAll(BoundedMemoryDir, 0o700); err != nil {
+			fmt.Printf("error: unable to create bounded-memory spill directory %s: %s\n", BoundedMemoryDir, err)
+			os.Exit(1)
+		}
+		// Exclude the spill directory from counting when it sits inside scanned paths.
+		deny := filepath.Clean(BoundedMemoryDir)
+		PathDenyList = append(PathDenyList, deny)
+		if base := filepath.Base(deny); base != "." && base != string(filepath.Separator) && base != deny {
+			PathDenyList = append(PathDenyList, base)
+		}
+		printDebugF("BoundedMemory: %t dir=%s max=%d", BoundedMemory, BoundedMemoryDir, BoundedMemoryMaxInMemoryFiles)
+	}
 }
 
 // LanguageDatabase provides access to the internal language database
