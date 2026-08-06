@@ -991,3 +991,81 @@ func TestSpecificLanguages(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundedMemoryFormatMultiMatchesUnbounded(t *testing.T) {
+	src := t.TempDir()
+	for name, body := range map[string]string{
+		"a.go": "package main\nfunc main() {}\n",
+		"b.go": "package main\nfunc main() { println(1) }\n",
+		"c.py": "print(1)\n",
+	} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	outDir := t.TempDir()
+	uJSON := filepath.Join(outDir, "u.json")
+	uCSV := filepath.Join(outDir, "u.csv")
+	bJSON := filepath.Join(outDir, "b.json")
+	bCSV := filepath.Join(outDir, "b.csv")
+	workers := []string{"--file-process-job-workers", "1", "--directory-walker-job-workers", "1"}
+
+	if _, err := runSCC(append(workers, "--format-multi", "json:"+uJSON+",csv:"+uCSV, src)...); err != nil {
+		t.Fatal(err)
+	}
+
+	spill := t.TempDir()
+	args := append(workers,
+		"--format-multi", "json:"+bJSON+",csv:"+bCSV,
+		"--bounded-memory",
+		"--bounded-memory-dir", spill,
+		"--bounded-memory-max-in-memory-files", "1",
+		"--bounded-memory-stats",
+		src,
+	)
+	cmd := exec.Command(sccBinPath, append([]string{sccTestFlag}, args...)...)
+	cmd.Env = append(os.Environ(), SccConfigEnv+"=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bounded run failed: %v\n%s", err, out)
+	}
+	combined := string(out)
+	if !strings.Contains(combined, "bounded-memory: spills=") || !strings.Contains(combined, "peak_in_memory_files=") {
+		t.Fatalf("missing stats line in output:\n%s", combined)
+	}
+	// max=1 with 3 files => must spill
+	if strings.Contains(combined, "spills=0") {
+		t.Fatalf("expected spills>0, got:\n%s", combined)
+	}
+
+	uJ, _ := os.ReadFile(uJSON)
+	bJ, _ := os.ReadFile(bJSON)
+	if string(uJ) != string(bJ) {
+		t.Fatalf("json mismatch\n%s\nvs\n%s", uJ, bJ)
+	}
+	uC, _ := os.ReadFile(uCSV)
+	bC, _ := os.ReadFile(bCSV)
+	if string(uC) != string(bC) {
+		t.Fatalf("csv mismatch\n%s\nvs\n%s", uC, bC)
+	}
+
+	entries, err := os.ReadDir(spill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().IsRegular() && info.Size() > 0 {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("expected non-empty spill file to remain after exit")
+	}
+}

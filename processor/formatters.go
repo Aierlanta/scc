@@ -138,6 +138,10 @@ func fileSummarize(input chan *FileJob) string {
 // both to files and to stdout. Not the most efficient way to do it in terms of memory
 // but seeing as the files are just summaries by this point it shouldn't be too bad
 func fileSummarizeMulti(input chan *FileJob) string {
+	if BoundedMemory {
+		return fileSummarizeMultiBounded(input)
+	}
+
 	// collect all the results
 	var results []*FileJob
 	for res := range input {
@@ -157,37 +161,9 @@ func fileSummarizeMulti(input chan *FileJob) string {
 			}
 			close(i)
 
-			var val string
-
-			switch strings.ToLower(t[0]) {
-			case "tabular":
-				val = fileSummarizeShort(i)
-			case "wide":
-				val = fileSummarizeLong(i)
-			case "json":
-				val = toJSON(i)
-			case "json2":
-				val = toJSON2(i)
-			case "cloc-yaml":
-				val = toClocYAML(i)
-			case "cloc-yml":
-				val = toClocYAML(i)
-			case "csv":
-				val = toCSV(i)
-			case "csv-stream":
-				// special case where we want to ignore writing to stdout to disk as it's already done
-				_ = toCSVStream(i)
+			val, skip := formatMultiResult(strings.ToLower(t[0]), t[1], i)
+			if skip {
 				continue
-			case "html":
-				val = toHtml(i)
-			case "html-table":
-				val = toHtmlTable(i)
-			case "sql":
-				val = toSql(i)
-			case "sql-insert":
-				val = toSqlInsert(i)
-			case "openmetrics":
-				val = toOpenMetrics(i)
 			}
 
 			if t[1] == "stdout" {
@@ -203,6 +179,104 @@ func fileSummarizeMulti(input chan *FileJob) string {
 	}
 
 	return str.String()
+}
+
+// fileSummarizeMultiBounded is the opt-in path that never retains more than
+// BoundedMemoryMaxInMemoryFiles FileJob records in memory at once, spilling the
+// rest under BoundedMemoryDir.
+func fileSummarizeMultiBounded(input chan *FileJob) string {
+	store := newBoundedMemoryStore(BoundedMemoryDir, BoundedMemoryMaxInMemoryFiles)
+	if err := store.collect(input); err != nil {
+		printError(err.Error())
+		emitBoundedMemoryStats(store.spills, store.peakInMemory)
+		return ""
+	}
+
+	var str strings.Builder
+
+	for s := range strings.SplitSeq(FormatMulti, ",") {
+		t := strings.Split(s, ":")
+		if len(t) != 2 {
+			continue
+		}
+
+		i := store.replay()
+		val, skip := formatMultiResult(strings.ToLower(t[0]), t[1], i)
+		if skip {
+			continue
+		}
+
+		if t[1] == "stdout" {
+			str.WriteString(val)
+			str.WriteString("\n")
+		} else {
+			err := os.WriteFile(t[1], []byte(val), 0600)
+			if err != nil {
+				fmt.Printf("%s unable to be written to for format %s: %s", t[1], t[0], err)
+			}
+		}
+	}
+
+	emitBoundedMemoryStats(store.spills, store.peakInMemory)
+	return str.String()
+}
+
+// formatMultiResult runs a single format-multi target. skip is true when the
+// format already wrote its output (csv-stream) and should not be appended or
+// written again by the caller.
+func formatMultiResult(format, destination string, i chan *FileJob) (val string, skip bool) {
+	switch format {
+	case "tabular":
+		return fileSummarizeShort(i), false
+	case "wide":
+		return fileSummarizeLong(i), false
+	case "json":
+		return toJSON(i), false
+	case "json2":
+		return toJSON2(i), false
+	case "cloc-yaml", "cloc-yml":
+		return toClocYAML(i), false
+	case "csv":
+		return toCSV(i), false
+	case "csv-stream":
+		writeCSVStreamMulti(i, destination)
+		return "", true
+	case "html":
+		return toHtml(i), false
+	case "html-table":
+		return toHtmlTable(i), false
+	case "sql":
+		return toSql(i), false
+	case "sql-insert":
+		return toSqlInsert(i), false
+	case "openmetrics":
+		return toOpenMetrics(i), false
+	default:
+		// Drain unused jobs so replay goroutines can finish.
+		for range i {
+		}
+		return "", false
+	}
+}
+
+// writeCSVStreamMulti writes csv-stream output. Unbounded format-multi always
+// prints to stdout (ignoring file destinations). Bounded-memory mode honors the
+// destination so csv-stream:/path writes the same bytes into that file.
+func writeCSVStreamMulti(input chan *FileJob, destination string) {
+	if BoundedMemory && destination != "" && destination != "stdout" {
+		f, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			fmt.Printf("%s unable to be written to for format csv-stream: %s", destination, err)
+			for range input {
+			}
+			return
+		}
+		defer f.Close()
+		_ = toCSVStreamWriter(input, f, csvStreamSortRequested())
+		return
+	}
+
+	_ = toCSVStreamWriter(input, os.Stdout, BoundedMemory && csvStreamSortRequested())
 }
 
 func aggregateLanguageSummary(input chan *FileJob) []LanguageSummary {
